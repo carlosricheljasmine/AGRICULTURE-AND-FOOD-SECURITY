@@ -1,107 +1,156 @@
+import os
+import sys
+
+# Ensure project root is on sys.path for Streamlit Cloud
+ROOT_DIR = os.path.abspath(os.path.dirname(__file__))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from src.auth import init_db, login_user, register_user
+from src.data_generator import generate_agri_data
+from src.forecasting import forecast_series
+from src.clustering import cluster_regions
+from src.optimization import optimize_supply_allocation
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from pathlib import Path
-from src.auth import init_db, login_user, register_user
-from src.forecasting import compare_forecasts, forecast_with_interval
-from src.optimization import optimize_distribution
-from src.analytics import regional_clusters
+import plotly.graph_objects as go
 
-st.set_page_config(page_title="Agri-Food Decision Support", page_icon="🌾", layout="wide")
+st.set_page_config(page_title="Agri-Food Security Decision Support", layout="wide")
 init_db()
-if "user" not in st.session_state: st.session_state.user = None
 
-def login_screen():
-    st.title("🌾 Agri-Food Security Decision Support")
-    st.caption("Sign in or create an account to access the research dashboard.")
-    a,b=st.columns(2)
-    with a:
-        st.subheader("Sign in")
+if "authenticated" not in st.session_state:
+    st.session_state.authenticated = False
+if "username" not in st.session_state:
+    st.session_state.username = ""
+
+def render_auth():
+    st.title("🌾 Agribusiness & Food Security Decision Support")
+    st.markdown("Sign in or create an account to access forecasting, regional clustering, and supply-demand optimization.")
+    
+    tab_login, tab_reg = st.tabs(["Login", "Register"])
+    with tab_login:
         with st.form("login_form"):
-            username=st.text_input("Username")
-            password=st.text_input("Password",type="password")
-            submitted=st.form_submit_button("Login")
-        if submitted:
-            user=login_user(username,password)
-            if user:
-                st.session_state.user=user; st.rerun()
-            else: st.error("Invalid username or password.")
-    with b:
-        st.subheader("Create account")
+            user = st.text_input("Username")
+            pwd = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Sign In")
+            if submitted:
+                if login_user(user, pwd):
+                    st.session_state.authenticated = True
+                    st.session_state.username = user
+                    st.rerun()
+                else:
+                    st.error("Invalid username or password.")
+    with tab_reg:
         with st.form("register_form"):
-            new_user=st.text_input("New username")
-            new_pass=st.text_input("New password",type="password")
-            confirm=st.text_input("Confirm password",type="password")
-            create=st.form_submit_button("Register")
-        if create:
-            if len(new_pass)<8: st.error("Use a password with at least 8 characters.")
-            elif new_pass!=confirm: st.error("Passwords do not match.")
-            else:
-                ok,msg=register_user(new_user,new_pass)
-                (st.success if ok else st.error)(msg)
-    st.info("Accounts are stored locally in SQLite. This prototype is intended for local/demo use; add production security before public deployment.")
+            new_user = st.text_input("Choose Username")
+            new_pwd = st.text_input("Choose Password", type="password")
+            reg_submitted = st.form_submit_button("Create Account")
+            if reg_submitted:
+                if register_user(new_user, new_pwd):
+                    st.success("Account created! Switch to the Login tab to sign in.")
+                else:
+                    st.error("Username already taken or invalid input.")
 
-if not st.session_state.user:
-    login_screen(); st.stop()
+@st.cache_data
+def load_data():
+    data_path = os.path.join(ROOT_DIR, "data", "agri_supply_demand_data.csv")
+    if not os.path.exists(data_path):
+        return generate_agri_data(output_path=data_path)
+    return pd.read_csv(data_path)
 
-with st.sidebar:
-    st.write(f"Signed in as **{st.session_state.user}**")
-    if st.button("Log out"):
-        st.session_state.user=None; st.rerun()
-    st.divider()
-    st.header("Dashboard filters")
-    data_path=Path(__file__).parent/"data"/"agriculture_data.csv"
-    data=pd.read_csv(data_path)
-    crop=st.selectbox("Crop",sorted(data.crop.unique()))
-    chosen=st.multiselect("Regions",sorted(data.region.unique()),default=sorted(data.region.unique()))
-    horizon=st.slider("Forecast horizon (years)",1,5,3)
+if not st.session_state.authenticated:
+    render_auth()
+    st.stop()
 
-st.title("🌾 Crop Yield Forecasting & Supply-Demand Optimization")
-st.caption("Advanced research prototype | Time-series models • clustering • constrained distribution")
-d=data[(data.crop==crop)&(data.region.isin(chosen))].copy()
-if d.empty: st.warning("Select at least one region."); st.stop()
+df = load_data()
 
-c1,c2,c3,c4=st.columns(4)
-c1.metric("Crop",crop)
-c2.metric("Latest average yield",f"{d.groupby('year').yield_t_ha.mean().iloc[-1]:.2f} t/ha")
-c3.metric("Regions",len(chosen))
-c4.metric("Forecast horizon",f"{horizon} years")
+st.sidebar.success(f"Logged in as **{st.session_state.username}**")
+if st.sidebar.button("Logout"):
+    st.session_state.authenticated = False
+    st.session_state.username = ""
+    st.rerun()
 
-st.subheader("1. Historical yield and environmental drivers")
-annual=d.groupby("year",as_index=False).agg(yield_t_ha=("yield_t_ha","mean"),rainfall_mm=("rainfall_mm","mean"),
-    temperature_c=("temperature_c","mean"),soil_ph=("soil_ph","mean"),fertilizer_kg_ha=("fertilizer_kg_ha","mean"),
-    planted_area_ha=("planted_area_ha","mean"))
-st.plotly_chart(px.line(annual,x="year",y="yield_t_ha",markers=True,title=f"{crop} average yield trend"),use_container_width=True)
-st.dataframe(annual.round(2),use_container_width=True)
+st.title("🌾 Crop Yield Forecasting & Agricultural Supply-Demand Decision Support")
+st.markdown("Integrated Time-Series Forecasting, Regional Clustering, and Linear Programming Distribution Optimization.")
 
-st.subheader("2. Forecast model comparison")
-models=compare_forecasts(annual[["year","yield_t_ha"]])
-st.dataframe(models.round(3),use_container_width=True)
-model=st.selectbox("Forecast model",["Exponential Smoothing","ARIMA","Random Forest","Linear Trend"])
-forecast=forecast_with_interval(annual[["year","yield_t_ha"]],horizon,model)
-st.plotly_chart(px.line(pd.concat([annual[["year","yield_t_ha"]].assign(type="Historical"),
-    forecast.rename(columns={"forecast_yield":"yield_t_ha"})[["year","yield_t_ha"]].assign(type="Forecast")]),
-    x="year",y="yield_t_ha",color="type",markers=True,title=f"{model} forecast"),use_container_width=True)
-st.dataframe(forecast.round(3),use_container_width=True)
-st.caption("Intervals are approximate residual-based prediction bands, not guaranteed statistical confidence intervals.")
+st.sidebar.header("Decision Parameters")
+selected_crop = st.sidebar.selectbox("Select Commodity", df["crop"].unique())
+selected_region = st.sidebar.selectbox("Select Target Region (Time-Series)", df["region"].unique())
+forecast_horizon = st.sidebar.slider("Forecast Horizon (Months)", 6, 24, 12)
+transport_rate = st.sidebar.slider("Transport Cost ($ / Ton-km)", 0.05, 0.50, 0.15, 0.01)
 
-st.subheader("3. Regional clustering")
-clusters=regional_clusters(d)
-st.dataframe(clusters.round(2),use_container_width=True)
-st.plotly_chart(px.scatter(clusters,x="avg_yield",y="surplus_deficit_tons",color=clusters.cluster.astype(str),
-    hover_name="region",title="Regional groups by yield and supply-demand balance"),use_container_width=True)
+latest_date = df["date"].max()
+latest_crop_df = df[(df["date"] == latest_date) & (df["crop"] == selected_crop)]
 
-st.subheader("4. Supply-demand distribution optimization")
-st.write("Allocate available surplus from supplying regions to deficit regions while respecting supply, demand, transport cost, and storage limits.")
-transport_cost=st.slider("Transport cost multiplier",0.5,3.0,1.0,0.1)
-optimized=optimize_distribution(d,transport_cost)
-st.dataframe(optimized["shipments"].round(2),use_container_width=True)
-m1,m2,m3=st.columns(3)
-m1.metric("Estimated transport cost",f"{optimized['total_cost']:,.2f}")
-m2.metric("Demand served",f"{optimized['demand_served']:,.1f} tons")
-m3.metric("Unmet demand",f"{optimized['unmet_demand']:,.1f} tons")
-st.caption("The optimization is a linear-programming allocation prototype. It does not model road networks, spoilage, contracts, or time windows.")
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Total Regional Supply (Tons)", f"{latest_crop_df['net_supply_tons'].sum():,.0f}")
+col2.metric("Total Regional Demand (Tons)", f"{latest_crop_df['demand_tons'].sum():,.0f}")
+net_bal = latest_crop_df["surplus_deficit_tons"].sum()
+col3.metric("Net National Balance (Tons)", f"{net_bal:,.0f}", delta="Surplus" if net_bal >= 0 else "Deficit")
+col4.metric("Avg Yield (Tons / Ha)", f"{latest_crop_df['yield_t_ha'].mean():.2f}")
 
-st.subheader("5. Download filtered research data")
-st.download_button("Download filtered CSV",d.to_csv(index=False).encode("utf-8"),file_name="filtered_agriculture_data.csv",mime="text/csv")
-st.info("Research note: all bundled observations are synthetic demonstration data. Replace with verified farm, weather, soil, price, storage, and demand records before drawing real-world conclusions.")
+st.divider()
+
+tab1, tab2, tab3 = st.tabs([
+    "📈 1. Time-Series Supply & Demand Forecasting",
+    "🗺️ 2. Agro-Ecological & Market Clustering",
+    "🚚 3. Supply-Demand Logistics Optimization"
+])
+
+with tab1:
+    st.subheader(f"{selected_crop} Supply vs. Demand Forecast — {selected_region}")
+    hist_sup, fc_sup, sup_metrics = forecast_series(df, selected_region, selected_crop, "net_supply_tons", forecast_horizon)
+    hist_dem, fc_dem, dem_metrics = forecast_series(df, selected_region, selected_crop, "demand_tons", forecast_horizon)
+    
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Supply Backtest MAPE", f"{sup_metrics['MAPE (%)']}%")
+    m2.metric("Supply Backtest RMSE", f"{sup_metrics['RMSE (Tons)']:,.0f} t")
+    m3.metric("Demand Backtest MAPE", f"{dem_metrics['MAPE (%)']}%")
+    m4.metric("Demand Backtest RMSE", f"{dem_metrics['RMSE (Tons)']:,.0f} t")
+    
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=hist_sup["date"], y=hist_sup["net_supply_tons"], name="Historical Net Supply", line=dict(color="#2e7d32")))
+    fig.add_trace(go.Scatter(x=fc_sup["date"], y=fc_sup["forecast"], name="Forecast Supply", line=dict(color="#2e7d32", dash="dash")))
+    fig.add_trace(go.Scatter(x=hist_dem["date"], y=hist_dem["demand_tons"], name="Historical Demand", line=dict(color="#d32f2f")))
+    fig.add_trace(go.Scatter(x=fc_dem["date"], y=fc_dem["forecast"], name="Forecast Demand", line=dict(color="#d32f2f", dash="dash")))
+    fig.update_layout(height=420, xaxis_title="Date", yaxis_title="Metric Tons", hovermode="x unified")
+    st.plotly_chart(fig, use_container_width=True)
+
+with tab2:
+    st.subheader(f"Regional Production & Deficit Clustering ({selected_crop})")
+    cluster_df, sil_score = cluster_regions(df, selected_crop, n_clusters=3)
+    st.caption(f"K-Means Clustering Silhouette Score: **{sil_score}**")
+    
+    c_left, c_right = st.columns([1.2, 1])
+    with c_left:
+        fig_cluster = px.scatter(
+            cluster_df,
+            x="yield_t_ha",
+            y="surplus_deficit_tons",
+            size="demand_tons",
+            color="cluster_label",
+            text="region",
+            title="Yield Efficiency vs. Net Surplus/Deficit by Region",
+            labels={"yield_t_ha": "Mean Yield (Tons/Ha)", "surplus_deficit_tons": "Avg Monthly Balance (Tons)"}
+        )
+        fig_cluster.update_traces(textposition="top center")
+        st.plotly_chart(fig_cluster, use_container_width=True)
+    with c_right:
+        st.dataframe(cluster_df[["region", "cluster_label", "yield_t_ha", "net_supply_tons", "demand_tons", "surplus_deficit_tons"]], use_container_width=True)
+
+with tab3:
+    st.subheader(f"Optimal Inter-Regional Redistribution Plan ({latest_date} — {selected_crop})")
+    routes_df, opt_summary = optimize_supply_allocation(latest_crop_df, transport_cost_per_ton_km=transport_rate)
+    
+    o1, o2, o3, o4 = st.columns(4)
+    o1.metric("Allocated Relief Volume", f"{opt_summary['total_shipped_tons']:,.1f} t")
+    o2.metric("Total Transport Cost", f"${opt_summary['total_logistics_cost']:,.2f}")
+    o3.metric("Deficit Fulfillment Rate", f"{opt_summary['fulfillment_rate_%']}%")
+    o4.metric("Unmet Deficit", f"{opt_summary['unmet_deficit_tons']:,.1f} t")
+    
+    if not routes_df.empty:
+        st.dataframe(routes_df, use_container_width=True)
+    else:
+        st.info("No inter-regional transfers required or no surplus available for redistribution.")

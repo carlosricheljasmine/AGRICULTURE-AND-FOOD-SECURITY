@@ -1,41 +1,81 @@
-import pandas as pd
 import numpy as np
+import pandas as pd
 from scipy.optimize import linprog
 
-def optimize_distribution(data,cost_multiplier=1.0):
-    latest=data.sort_values("year").groupby("region").tail(1)
-    agg=latest.groupby("region").agg(production=("production_tons","mean"),
-        demand=("demand_tons","mean"),storage=("storage_capacity_tons","mean"),
-        unit_cost=("transport_cost_per_ton","mean")).reset_index()
-    agg["surplus"]=np.maximum(0,agg.production-agg.demand)
-    agg["deficit"]=np.maximum(0,agg.demand-agg.production)
-    suppliers=agg[agg.surplus>0].reset_index(drop=True)
-    receivers=agg[agg.deficit>0].reset_index(drop=True)
-    if suppliers.empty or receivers.empty:
-        return {"shipments":pd.DataFrame(columns=["from_region","to_region","tons","transport_cost"]),
-                "total_cost":0.0,"demand_served":0.0,"unmet_demand":float(agg.deficit.sum())}
-    n,m=len(suppliers),len(receivers)
-    c=np.array([float(suppliers.loc[i,"unit_cost"]+receivers.loc[j,"unit_cost"])*cost_multiplier
-                for i in range(n) for j in range(m)])
-    # supply constraints and receiver demand constraints
-    A_ub=[]; b_ub=[]
-    for i in range(n):
-        row=np.zeros(n*m); row[i*m:(i+1)*m]=1
-        A_ub.append(row); b_ub.append(min(suppliers.loc[i,"surplus"],suppliers.loc[i,"storage"]))
-    for j in range(m):
-        row=np.zeros(n*m)
-        for i in range(n): row[i*m+j]=1
-        A_ub.append(row); b_ub.append(receivers.loc[j,"deficit"])
-    res=linprog(c,A_ub=np.array(A_ub),b_ub=np.array(b_ub),bounds=(0,None),method="highs")
-    records=[]
-    if res.success:
-        for i in range(n):
-            for j in range(m):
-                qty=res.x[i*m+j]
-                if qty>1e-6:
-                    records.append({"from_region":suppliers.loc[i,"region"],"to_region":receivers.loc[j,"region"],
-                        "tons":qty,"transport_cost":qty*c[i*m+j]})
-    ships=pd.DataFrame(records,columns=["from_region","to_region","tons","transport_cost"])
-    served=float(ships.tons.sum()) if not ships.empty else 0.0
-    return {"shipments":ships,"total_cost":float(ships.transport_cost.sum()) if not ships.empty else 0.0,
-            "demand_served":served,"unmet_demand":max(0.0,float(agg.deficit.sum())-served)}
+def haversine_km(lat1, lon1, lat2, lon2):
+    R = 6371.0
+    phi1, phi2 = np.radians(lat1), np.radians(lat2)
+    dphi = np.radians(lat2 - lat1)
+    dlambda = np.radians(lon2 - lon1)
+    a = np.sin(dphi / 2.0)**2 + np.cos(phi1) * np.cos(phi2) * np.sin(dlambda / 2.0)**2
+    return 2 * R * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+
+def optimize_supply_allocation(region_df: pd.DataFrame, transport_cost_per_ton_km: float = 0.15):
+    surplus_df = region_df[region_df["surplus_deficit_tons"] > 0].copy().reset_index(drop=True)
+    deficit_df = region_df[region_df["surplus_deficit_tons"] < 0].copy().reset_index(drop=True)
+    
+    if surplus_df.empty or deficit_df.empty:
+        return pd.DataFrame(), {"total_shipped_tons": 0, "total_logistics_cost": 0, "unmet_deficit_tons": 0, "fulfillment_rate_%": 100.0}
+        
+    n_s = len(surplus_df)
+    n_d = len(deficit_df)
+    
+    supplies = surplus_df["surplus_deficit_tons"].values
+    demands = np.abs(deficit_df["surplus_deficit_tons"].values)
+    
+    cost_matrix = np.zeros((n_s, n_d))
+    dist_matrix = np.zeros((n_s, n_d))
+    for i in range(n_s):
+        for j in range(n_d):
+            d = haversine_km(
+                surplus_df.loc[i, "lat"], surplus_df.loc[i, "lon"],
+                deficit_df.loc[j, "lat"], deficit_df.loc[j, "lon"]
+            )
+            dist_matrix[i, j] = d
+            cost_matrix[i, j] = d * transport_cost_per_ton_km
+            
+    M = 10000.0
+    c = (cost_matrix - M).flatten()
+    
+    A_ub = []
+    b_ub = []
+    for i in range(n_s):
+        row = np.zeros((n_s, n_d))
+        row[i, :] = 1.0
+        A_ub.append(row.flatten())
+        b_ub.append(supplies[i])
+        
+    for j in range(n_d):
+        row = np.zeros((n_s, n_d))
+        row[:, j] = 1.0
+        A_ub.append(row.flatten())
+        b_ub.append(demands[j])
+        
+    bounds = [(0, None) for _ in range(n_s * n_d)]
+    res = linprog(c, A_ub=np.array(A_ub), b_ub=np.array(b_ub), bounds=bounds, method="highs")
+    
+    x_opt = res.x.reshape((n_s, n_d))
+    routes = []
+    for i in range(n_s):
+        for j in range(n_d):
+            if x_opt[i, j] > 1.0:
+                routes.append({
+                    "Origin (Surplus)": surplus_df.loc[i, "region"],
+                    "Destination (Deficit)": deficit_df.loc[j, "region"],
+                    "Distance (km)": round(dist_matrix[i, j], 1),
+                    "Allocated_Tons": round(x_opt[i, j], 1),
+                    "Transport_Cost ($)": round(x_opt[i, j] * cost_matrix[i, j], 2)
+                })
+                
+    routes_df = pd.DataFrame(routes)
+    total_shipped = routes_df["Allocated_Tons"].sum() if not routes_df.empty else 0.0
+    total_cost = routes_df["Transport_Cost ($)"].sum() if not routes_df.empty else 0.0
+    unmet = max(0.0, demands.sum() - total_shipped)
+    
+    summary = {
+        "total_shipped_tons": round(total_shipped, 1),
+        "total_logistics_cost": round(total_cost, 2),
+        "unmet_deficit_tons": round(unmet, 1),
+        "fulfillment_rate_%": round((total_shipped / demands.sum()) * 100, 1) if demands.sum() > 0 else 100.0
+    }
+    return routes_df, summary

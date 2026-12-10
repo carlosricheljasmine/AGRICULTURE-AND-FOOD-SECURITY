@@ -25,18 +25,15 @@ def generate_agri_data(seed=42, output_path="data/agri_supply_demand_data.csv"):
     
     for reg in regions:
         for crop in crops:
-            # Metro hub has minimal farmland
             area_factor = 0.05 if reg["region"] == "Metro_Hub" else np.random.uniform(0.7, 1.3)
             cultivated_area = crop["area_k_ha"] * 1000 * area_factor
             
             for idx, dt in enumerate(dates):
                 month = dt.month
-                # Seasonal cycle (wet/dry monsoon pattern)
                 seasonality = np.sin(2 * np.pi * (month - 3) / 12.0)
                 rainfall = max(20, reg["base_rainfall"] + 90 * seasonality + np.random.normal(0, 25))
                 temp_c = 27.5 + 2.5 * np.cos(2 * np.pi * (month - 5) / 12.0) + np.random.normal(0, 0.8)
                 
-                # Slight upward tech trend + climate shock noise
                 tech_trend = 1.0 + 0.0015 * idx
                 climate_penalty = 0.85 if (rainfall > 310 or rainfall < 50) else 1.0
                 
@@ -52,7 +49,6 @@ def generate_agri_data(seed=42, output_path="data/agri_supply_demand_data.csv"):
                 gross_production_tons = cultivated_area * yield_t_ha
                 net_supply_tons = gross_production_tons * (1 - crop["spoilage_rate"])
                 
-                # Demand driven by population + seasonal holiday spikes (Nov-Dec)
                 holiday_boost = 1.15 if month in [11, 12] else 1.0
                 demand_tons = (
                     reg["population_m"] * 1e6 * crop["per_capita_kg_mo"] / 1000.0
@@ -79,9 +75,9 @@ def generate_agri_data(seed=42, output_path="data/agri_supply_demand_data.csv"):
                 })
                 
     df = pd.DataFrame(records)
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    if os.path.dirname(output_path):
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
     df.to_csv(output_path, index=False)
-    print(f"Dataset generated successfully: {output_path} ({len(df)} rows)")
     return df
 
 if __name__ == "__main__":

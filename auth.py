@@ -1,39 +1,43 @@
-import sqlite3, hashlib, os, re
-from pathlib import Path
+import hashlib
+import sqlite3
 
-DB_PATH=Path(__file__).resolve().parents[1]/"agriculture_users.db"
-
-def _connect():
-    return sqlite3.connect(DB_PATH)
+DB_PATH = "users.db"
 
 def init_db():
-    with _connect() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS users(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            username TEXT UNIQUE NOT NULL,
-            salt TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )""")
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL
+            )
+            """
+        )
 
-def _hash(password,salt):
-    return hashlib.pbkdf2_hmac("sha256",password.encode(),bytes.fromhex(salt),200000).hex()
+def _hash_password(password: str) -> str:
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
-def register_user(username,password):
-    username=username.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,30}",username):
-        return False,"Username must be 3–30 characters (letters, numbers, _, ., -)."
-    salt=os.urandom(16).hex()
+def register_user(username: str, password: str) -> bool:
+    if not username or not password:
+        return False
     try:
-        with _connect() as con:
-            con.execute("INSERT INTO users(username,salt,password_hash) VALUES(?,?,?)",
-                        (username,salt,_hash(password,salt)))
-        return True,"Account created. You can now sign in."
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                "INSERT INTO users (username, password_hash) VALUES (?, ?)",
+                (username.strip(), _hash_password(password)),
+            )
+        return True
     except sqlite3.IntegrityError:
-        return False,"That username is already taken."
+        return False
 
-def login_user(username,password):
-    with _connect() as con:
-        row=con.execute("SELECT salt,password_hash FROM users WHERE username=?",(username.strip(),)).fetchone()
-    if not row: return None
-    return username.strip() if _hash(password,row[0])==row[1] else None
+def login_user(username: str, password: str) -> bool:
+    if not username or not password:
+        return False
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.execute(
+            "SELECT password_hash FROM users WHERE username = ?",
+            (username.strip(),),
+        )
+        row = cur.fetchone()
+    return bool(row and row[0] == _hash_password(password))
