@@ -1,156 +1,122 @@
-import os
-import sys
-
-# Ensure project root is on sys.path for Streamlit Cloud
-ROOT_DIR = os.path.abspath(os.path.dirname(__file__))
-if ROOT_DIR not in sys.path:
-    sys.path.insert(0, ROOT_DIR)
-
-from src.auth import init_db, login_user, register_user
-from src.data_generator import generate_agri_data
-from src.forecasting import forecast_series
-from src.clustering import cluster_regions
-from src.optimization import optimize_supply_allocation
-
-import streamlit as st
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
+import streamlit as st
 
-st.set_page_config(page_title="Agri-Food Security Decision Support", layout="wide")
-init_db()
+from src import data as D, decision as DS, models as M
 
-if "authenticated" not in st.session_state:
-    st.session_state.authenticated = False
-if "username" not in st.session_state:
-    st.session_state.username = ""
+st.set_page_config(page_title="Agri Supply-Demand DSS", page_icon="🌾", layout="wide")
 
-def render_auth():
-    st.title("🌾 Agribusiness & Food Security Decision Support")
-    st.markdown("Sign in or create an account to access forecasting, regional clustering, and supply-demand optimization.")
-    
-    tab_login, tab_reg = st.tabs(["Login", "Register"])
-    with tab_login:
-        with st.form("login_form"):
-            user = st.text_input("Username")
-            pwd = st.text_input("Password", type="password")
-            submitted = st.form_submit_button("Sign In")
-            if submitted:
-                if login_user(user, pwd):
-                    st.session_state.authenticated = True
-                    st.session_state.username = user
-                    st.rerun()
-                else:
-                    st.error("Invalid username or password.")
-    with tab_reg:
-        with st.form("register_form"):
-            new_user = st.text_input("Choose Username")
-            new_pwd = st.text_input("Choose Password", type="password")
-            reg_submitted = st.form_submit_button("Create Account")
-            if reg_submitted:
-                if register_user(new_user, new_pwd):
-                    st.success("Account created! Switch to the Login tab to sign in.")
-                else:
-                    st.error("Username already taken or invalid input.")
 
 @st.cache_data
-def load_data():
-    data_path = os.path.join(ROOT_DIR, "data", "agri_supply_demand_data.csv")
-    if not os.path.exists(data_path):
-        return generate_agri_data(output_path=data_path)
-    return pd.read_csv(data_path)
+def get_data(file):
+    return D.load(file)
 
-if not st.session_state.authenticated:
-    render_auth()
+
+@st.cache_data
+def run_backtest(df, col):
+    return M.backtest(df, col)
+
+
+# ---------- Sidebar ----------
+st.sidebar.title("🌾 Agri DSS")
+up = st.sidebar.file_uploader("Upload your CSV (optional)", type="csv")
+try:
+    raw = get_data(up)
+except Exception as e:
+    st.error(f"Data error: {e}\nRequired columns: {D.REQUIRED}")
     st.stop()
+if up is None:
+    st.sidebar.warning("Using SYNTHETIC sample data. Upload real PSA/DA data for actual findings.")
 
-df = load_data()
+provs = st.sidebar.multiselect("Provinces", sorted(raw.province.unique()),
+                               default=sorted(raw.province.unique()))
+yr = st.sidebar.slider("Year range", int(raw.year.min()), int(raw.year.max()),
+                       (int(raw.year.min()), int(raw.year.max())))
+horizon = st.sidebar.slider("Forecast horizon (quarters)", 4, 12, 8)
+k_manual = st.sidebar.selectbox("Clusters (k)", ["Auto (silhouette)", 2, 3, 4, 5])
+tol = st.sidebar.slider("Balanced tolerance (±%)", 0, 25, 10) / 100
 
-st.sidebar.success(f"Logged in as **{st.session_state.username}**")
-if st.sidebar.button("Logout"):
-    st.session_state.authenticated = False
-    st.session_state.username = ""
-    st.rerun()
+df = raw[raw.province.isin(provs) & raw.year.between(*yr)]
+if df.province.nunique() < 3:
+    st.warning("Select at least 3 provinces."); st.stop()
 
-st.title("🌾 Crop Yield Forecasting & Agricultural Supply-Demand Decision Support")
-st.markdown("Integrated Time-Series Forecasting, Regional Clustering, and Linear Programming Distribution Optimization.")
+st.title("Crop Yield Forecasting & Agricultural Supply-Demand Decision Support")
+tabs = st.tabs(["1 Data Exploration", "2 Data Mining", "3 Visualization",
+                "4 Insights", "5 Decision Support", "6 Reporting"])
 
-st.sidebar.header("Decision Parameters")
-selected_crop = st.sidebar.selectbox("Select Commodity", df["crop"].unique())
-selected_region = st.sidebar.selectbox("Select Target Region (Time-Series)", df["region"].unique())
-forecast_horizon = st.sidebar.slider("Forecast Horizon (Months)", 6, 24, 12)
-transport_rate = st.sidebar.slider("Transport Cost ($ / Ton-km)", 0.05, 0.50, 0.15, 0.01)
+# ---------- 1 Exploration ----------
+with tabs[0]:
+    c = st.columns(4)
+    c[0].metric("Records", f"{len(df):,}"); c[1].metric("Provinces", df.province.nunique())
+    c[2].metric("Avg yield (mt/ha)", f"{df.yield_mt_ha.mean():.2f}")
+    c[3].metric("Missing cells", int(df[D.REQUIRED].isna().sum().sum()))
+    st.dataframe(df[D.REQUIRED].describe().T.round(2), width="stretch")
+    var = st.selectbox("Distribution of", ["yield_mt_ha", "production_mt", "rainfall_mm",
+                                           "farmgate_price_php_kg", "consumption_mt"])
+    st.plotly_chart(px.histogram(df, x=var, color="province", nbins=40), width="stretch")
+    st.write("Missing values per column"); st.dataframe(df[D.REQUIRED].isna().sum().to_frame("missing").T)
 
-latest_date = df["date"].max()
-latest_crop_df = df[(df["date"] == latest_date) & (df["crop"] == selected_crop)]
+# ---------- 2 Data mining ----------
+with tabs[1]:
+    st.subheader("Time-series forecasting: Holt-Winters vs seasonal-naive baseline")
+    st.caption("Hold-out = last 8 quarters per province.")
+    bt = run_backtest(df, "production_mt")
+    st.dataframe(bt.groupby("model")[["MAE", "RMSE", "MAPE_%"]].mean().round(2), width="stretch")
+    st.plotly_chart(px.box(bt, x="model", y="MAPE_%", points="all", hover_name="province"),
+                    width="stretch")
+    st.subheader("K-Means clustering of provinces")
+    feat = M.province_features(df)
+    clus, sil, k = M.cluster(feat, None if k_manual.__class__ is str else k_manual)
+    st.write(f"Selected k = **{k}**  |  silhouette = **{sil.get(k, float('nan')):.3f}**")
+    st.plotly_chart(px.line(x=list(sil), y=list(sil.values()), markers=True,
+                            labels={"x": "k", "y": "silhouette"}), width="stretch")
+    st.dataframe(clus.groupby("cluster").mean(numeric_only=True).round(2), width="stretch")
 
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Total Regional Supply (Tons)", f"{latest_crop_df['net_supply_tons'].sum():,.0f}")
-col2.metric("Total Regional Demand (Tons)", f"{latest_crop_df['demand_tons'].sum():,.0f}")
-net_bal = latest_crop_df["surplus_deficit_tons"].sum()
-col3.metric("Net National Balance (Tons)", f"{net_bal:,.0f}", delta="Surplus" if net_bal >= 0 else "Deficit")
-col4.metric("Avg Yield (Tons / Ha)", f"{latest_crop_df['yield_t_ha'].mean():.2f}")
+# ---------- 3 Visualization ----------
+with tabs[2]:
+    p = st.selectbox("Drill down: province", sorted(df.province.unique()))
+    metric = st.radio("Metric", ["production_mt", "yield_mt_ha", "farmgate_price_php_kg",
+                                 "consumption_mt"], horizontal=True)
+    g = df[df.province == p]
+    fig = px.line(g, x="date", y=metric, title=f"{p}: history")
+    if metric in ("production_mt", "consumption_mt"):
+        fc = M.forecast_all(g, metric, horizon)
+        fig.add_scatter(x=fc.date, y=fc[metric], name="Forecast", line=dict(dash="dash"))
+    st.plotly_chart(fig, width="stretch")
+    st.plotly_chart(px.scatter(df, x="rainfall_mm", y="yield_mt_ha", color="province",
+                               trendline="ols" if False else None), width="stretch")
+    st.plotly_chart(px.imshow(df[D.REQUIRED[2:] + ["yield_mt_ha"]].corr().round(2), text_auto=True,
+                              title="Correlation matrix"), width="stretch")
 
-st.divider()
+# ---------- 4 Insights ----------
+sd = M.supply_demand(df, horizon, tol)
+dec = DS.build(sd, clus)
+with tabs[3]:
+    best = bt.groupby("model")["MAPE_%"].mean()
+    st.info(f"Holt-Winters mean MAPE **{best['Holt-Winters']:.1f}%** vs seasonal-naive "
+            f"**{best['Seasonal Naive']:.1f}%** on the hold-out period.")
+    n = sd.status.value_counts()
+    st.write(f"Over the next {horizon} quarters the model projects "
+             f"**{n.get('Deficit', 0)} deficit**, **{n.get('Surplus', 0)} surplus**, and "
+             f"**{n.get('Balanced', 0)} balanced** provinces.")
+    for cl, g in clus.groupby("cluster"):
+        st.write(f"**{cl}** ({len(g)} provinces): avg yield {g.avg_yield.mean():.2f} mt/ha, "
+                 f"volatility CV {g.yield_cv.mean():.2f}, self-sufficiency {g.self_sufficiency.mean():.2f}x "
+                 f"→ {', '.join(g.index)}")
+    st.caption("Findings are model outputs on the loaded data; on sample data they are illustrative only.")
 
-tab1, tab2, tab3 = st.tabs([
-    "📈 1. Time-Series Supply & Demand Forecasting",
-    "🗺️ 2. Agro-Ecological & Market Clustering",
-    "🚚 3. Supply-Demand Logistics Optimization"
-])
+# ---------- 5 Decision support ----------
+with tabs[4]:
+    st.plotly_chart(px.bar(dec.reset_index(), x="province", y="balance_mt", color="status",
+                           color_discrete_map={"Deficit": "#C62828", "Surplus": "#2E7D32",
+                                               "Balanced": "#F9A825"},
+                           title="Forecast supply-demand balance (mt)"), width="stretch")
+    st.dataframe(dec[["status", "balance_mt", "priority_score", "cluster", "recommended_action"]]
+                 .round(2), width="stretch")
 
-with tab1:
-    st.subheader(f"{selected_crop} Supply vs. Demand Forecast — {selected_region}")
-    hist_sup, fc_sup, sup_metrics = forecast_series(df, selected_region, selected_crop, "net_supply_tons", forecast_horizon)
-    hist_dem, fc_dem, dem_metrics = forecast_series(df, selected_region, selected_crop, "demand_tons", forecast_horizon)
-    
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Supply Backtest MAPE", f"{sup_metrics['MAPE (%)']}%")
-    m2.metric("Supply Backtest RMSE", f"{sup_metrics['RMSE (Tons)']:,.0f} t")
-    m3.metric("Demand Backtest MAPE", f"{dem_metrics['MAPE (%)']}%")
-    m4.metric("Demand Backtest RMSE", f"{dem_metrics['RMSE (Tons)']:,.0f} t")
-    
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=hist_sup["date"], y=hist_sup["net_supply_tons"], name="Historical Net Supply", line=dict(color="#2e7d32")))
-    fig.add_trace(go.Scatter(x=fc_sup["date"], y=fc_sup["forecast"], name="Forecast Supply", line=dict(color="#2e7d32", dash="dash")))
-    fig.add_trace(go.Scatter(x=hist_dem["date"], y=hist_dem["demand_tons"], name="Historical Demand", line=dict(color="#d32f2f")))
-    fig.add_trace(go.Scatter(x=fc_dem["date"], y=fc_dem["forecast"], name="Forecast Demand", line=dict(color="#d32f2f", dash="dash")))
-    fig.update_layout(height=420, xaxis_title="Date", yaxis_title="Metric Tons", hovermode="x unified")
-    st.plotly_chart(fig, use_container_width=True)
-
-with tab2:
-    st.subheader(f"Regional Production & Deficit Clustering ({selected_crop})")
-    cluster_df, sil_score = cluster_regions(df, selected_crop, n_clusters=3)
-    st.caption(f"K-Means Clustering Silhouette Score: **{sil_score}**")
-    
-    c_left, c_right = st.columns([1.2, 1])
-    with c_left:
-        fig_cluster = px.scatter(
-            cluster_df,
-            x="yield_t_ha",
-            y="surplus_deficit_tons",
-            size="demand_tons",
-            color="cluster_label",
-            text="region",
-            title="Yield Efficiency vs. Net Surplus/Deficit by Region",
-            labels={"yield_t_ha": "Mean Yield (Tons/Ha)", "surplus_deficit_tons": "Avg Monthly Balance (Tons)"}
-        )
-        fig_cluster.update_traces(textposition="top center")
-        st.plotly_chart(fig_cluster, use_container_width=True)
-    with c_right:
-        st.dataframe(cluster_df[["region", "cluster_label", "yield_t_ha", "net_supply_tons", "demand_tons", "surplus_deficit_tons"]], use_container_width=True)
-
-with tab3:
-    st.subheader(f"Optimal Inter-Regional Redistribution Plan ({latest_date} — {selected_crop})")
-    routes_df, opt_summary = optimize_supply_allocation(latest_crop_df, transport_cost_per_ton_km=transport_rate)
-    
-    o1, o2, o3, o4 = st.columns(4)
-    o1.metric("Allocated Relief Volume", f"{opt_summary['total_shipped_tons']:,.1f} t")
-    o2.metric("Total Transport Cost", f"${opt_summary['total_logistics_cost']:,.2f}")
-    o3.metric("Deficit Fulfillment Rate", f"{opt_summary['fulfillment_rate_%']}%")
-    o4.metric("Unmet Deficit", f"{opt_summary['unmet_deficit_tons']:,.1f} t")
-    
-    if not routes_df.empty:
-        st.dataframe(routes_df, use_container_width=True)
-    else:
-        st.info("No inter-regional transfers required or no surplus available for redistribution.")
+# ---------- 6 Reporting ----------
+with tabs[5]:
+    md = DS.report_md(horizon, bt, dec)
+    st.markdown(md)
+    st.download_button("⬇ Report (Markdown)", md, "agri_dss_report.md")
+    st.download_button("⬇ Decision table (CSV)", dec.round(3).to_csv().encode(), "decision_table.csv")
