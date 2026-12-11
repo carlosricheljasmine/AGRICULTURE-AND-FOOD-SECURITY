@@ -1,8 +1,10 @@
+import sys, pathlib
+sys.path.insert(0, str(pathlib.Path(__file__).parent.resolve()))
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from src import data as D, decision as DS, models as M
+from agrilib import data as D, decision as DS, models as M
 
 st.set_page_config(page_title="Agri Supply-Demand DSS", page_icon="🌾", layout="wide")
 

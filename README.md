@@ -42,3 +42,8 @@ git push -u origin main
 
 ## To do for Capstone 2
 Real dataset + permission letter, ARIMA/Prophet comparison, tuned thresholds from DA stakeholders, user-acceptance testing (e.g., SUS), database (PostgreSQL) layer.
+
+## Troubleshooting deployment
+- `requirements.txt`, `app.py`, and the `agrilib/` folder must be in the **repo root** (not inside a sub-folder).
+- Upload the whole folder with `git push` (drag-and-drop in GitHub's web UI can skip files).
+- Check **Manage app → logs** on Streamlit Cloud for the exact missing module.

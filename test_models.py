@@ -1,4 +1,4 @@
-from src import data as D, models as M, decision as DS
+from agrilib import data as D, models as M, decision as DS
 
 
 def test_pipeline():
